@@ -8,9 +8,9 @@ node_modules/
 # Build output (if any)
 dist/
 
-# Auto-generated reports
+# Auto-generated reports folder
+reports/
 *_analysis_*.md
-*.pdf
 
 # macOS specific
 .DS_Store
@@ -19,3 +19,6 @@ dist/
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
+
+# Benchmark document
+perfect_report.pdf

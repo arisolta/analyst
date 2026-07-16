@@ -13,6 +13,7 @@
   "dependencies": {
     "commander": "^14.0.3",
     "dotenv": "^17.4.2",
+    "fast-xml-parser": "^5.8.0",
     "md-to-pdf": "^5.2.5",
     "openai": "^6.34.0",
     "yahoo-finance2": "^3.14.0"
