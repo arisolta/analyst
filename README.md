@@ -5,7 +5,7 @@ A command-line AI financial analyst that pulls real-time data from Yahoo Finance
 ## Features
 
 - **Agentic 4-Phase Pipeline:** Data audit → supplementary harvest → report compilation → validation with retry — each phase uses purpose-tuned model settings.
-- **Dual-Model Architecture:** Uses a lightweight model (`minimax/minimax-m3`) for the data audit phase and a heavyweight model (`openai/gpt-5.6-luna-pro`) for report compilation and validation. Both are configurable.
+- **OpenAI Model Architecture:** Uses `openai/gpt-5.6-luna-pro` with provider locking (`provider: { order: ["OpenAI"], allow_fallbacks: false }`) for both data auditing and report compilation/validation.
 - **Annual + Quarterly Fundamentals:** Fetches up to 4 years of annual and quarterly financial time-series from Yahoo Finance, deduplicates and merges statement types, and computes derived metrics (Net Debt, Enterprise Value, EV/EBITDA, etc.).
 - **Scraped Article Mining:** Decodes Google News RSS redirect URLs in Node.js and scrapes the full text of the top 3 news articles in parallel. Extracts segment breakdowns, adjusted metrics, constant-currency growth rates, and management commentary.
 - **Data Sufficiency Checks:** Warns when the audit identifies gaps but no supplementary articles could be scraped, so you know when the report relies on the model's pre-trained knowledge.
@@ -71,20 +71,14 @@ This outputs the parsed JSON payload exactly as it would be formatted and sent t
 |------|-------------|---------|
 | `-t, --ticker <string>` | **(Required)** Stock ticker to analyze | — |
 | `-m, --model <string>` | OpenRouter model for report compilation & validation | `openai/gpt-5.6-luna-pro` |
-| `-a, --audit-model <string>` | Lighter model for data auditing (Phase 1) | `minimax/minimax-m3` |
+| `-a, --audit-model <string>` | Model for data auditing (Phase 1) | `openai/gpt-5.6-luna-pro` |
 | `-d, --dry-run` | Fetch and process data only, without making LLM calls | — |
 
 ### Examples
 
 ```bash
-# Use defaults
+# Use default OpenAI gpt-5.6-luna-pro model & provider
 node index.js --ticker TSLA
-
-# Override the main model
-node index.js --ticker MSFT --model anthropic/claude-sonnet-4
-
-# Override both models
-node index.js --ticker NVDA -m anthropic/claude-sonnet-4 -a google/gemini-2.5-flash
 ```
 
 ---
@@ -111,17 +105,17 @@ Generated reports follow an institutional equity note format:
 
 ```
 Yahoo Finance ─┐
-               ├─→ Phase 1: Audit (minimax-m3) ─→ Phase 2: Harvest + Scrape
-Google News ───┘                                         │
-                                                         ▼
-                                    Phase 3: Compile Draft (gpt-5.6-luna-pro)
-                                                         │
-                                                         ▼
-                                    Phase 4: Validate & Refine (gpt-5.6-luna-pro)
-                                            │ (JSON Review)
-                                            ├───gaps found───→ [Revision Pass]
-                                            │                       │
-                                            └───no gaps / revised ──┴─→ PDF
+               ├─→ Phase 1: Audit (gpt-5.6-luna-pro) ─→ Phase 2: Harvest + Scrape
+Google News ───┘                                               │
+                                                               ▼
+                                          Phase 3: Compile Draft (gpt-5.6-luna-pro)
+                                                               │
+                                                               ▼
+                                          Phase 4: Validate & Refine (gpt-5.6-luna-pro)
+                                                  │ (JSON Review)
+                                                  ├───gaps found───→ [Revision Pass]
+                                                  │                       │
+                                                  └───no gaps / revised ──┴─→ PDF
 ```
 
 ### Files

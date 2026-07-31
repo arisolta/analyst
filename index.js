@@ -11,7 +11,7 @@ const { convertMarkdownToPdf } = require('./pdf');
 const program = new Command();
 
 const DEFAULT_MODEL = 'openai/gpt-5.6-luna-pro';
-const DEFAULT_AUDIT_MODEL = 'minimax/minimax-m3';
+const DEFAULT_AUDIT_MODEL = 'openai/gpt-5.6-luna-pro';
 const NA = 'N/A';
 
 program
@@ -589,6 +589,102 @@ async function fetchGoogleNews(query) {
   }
 }
 
+function getCleanCompanyName(companyName, ticker) {
+  if (!companyName || companyName === NA) return ticker;
+  return companyName
+    .replace(/-(?:W|B|SW|S)$/i, '')
+    .replace(/\b(Inc|Corp|Corporation|Ltd|Limited|Group|S\.A\.|PLC|Co|Holdings)\b/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim() || ticker;
+}
+
+async function fetchBingNews(query) {
+  try {
+    const cleanQuery = String(query).replace(/["']/g, ' ').replace(/\s+/g, ' ').trim();
+    const url = `https://www.bing.com/news/search?q=${encodeURIComponent(cleanQuery)}&format=rss`;
+    const res = await fetch(url, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'
+      },
+      signal: AbortSignal.timeout(8000)
+    });
+    if (!res.ok) return [];
+    const xml = await res.text();
+    const items = [];
+    const itemMatches = xml.match(/<item>[\s\S]*?<\/item>/gi) || [];
+    for (const itemXml of itemMatches) {
+      const titleMatch = itemXml.match(/<title>([\s\S]*?)<\/title>/i);
+      const urlMatch = itemXml.match(/url=(https%3a%2f%2f[^&"<]+)/i) || itemXml.match(/<link>(https?:\/\/[^<]+)<\/link>/i);
+      if (urlMatch) {
+        let rawUrl = urlMatch[1] || urlMatch[0];
+        if (rawUrl.startsWith('https%3a') || rawUrl.startsWith('http%3a')) {
+          rawUrl = decodeURIComponent(rawUrl);
+        }
+        rawUrl = rawUrl.replace(/<\/?link>/g, '');
+        if (rawUrl.startsWith('http') && !rawUrl.includes('bing.com')) {
+          try {
+            const hostname = new URL(rawUrl).hostname.replace(/^www\./, '');
+            const title = titleMatch ? cleanText(titleMatch[1]) : cleanQuery;
+            items.push({
+              title,
+              source: hostname,
+              publishedAt: NA,
+              link: rawUrl
+            });
+          } catch (e) {}
+        }
+      }
+    }
+    return items.slice(0, 8);
+  } catch (e) {
+    return [];
+  }
+}
+
+async function fetchDirectWebNews(query) {
+  try {
+    const cleanQuery = String(query).replace(/["']/g, ' ').replace(/\s+/g, ' ').trim();
+    const url = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(cleanQuery)}`;
+    const res = await fetch(url, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+      },
+      signal: AbortSignal.timeout(8000)
+    });
+    if (!res.ok) return [];
+    const html = await res.text();
+    const results = [];
+    const matches = html.match(/<a class="result__url"[^>]*href="([^"]+)"[\s\S]*?<\/a>/g) || [];
+    for (const match of matches) {
+      const hrefMatch = match.match(/href="([^"]+)"/);
+      if (hrefMatch) {
+        let rawUrl = hrefMatch[1];
+        if (rawUrl.includes("uddg=")) {
+          try {
+            const u = new URL("https://html.duckduckgo.com" + rawUrl);
+            rawUrl = u.searchParams.get("uddg") || rawUrl;
+          } catch(e) {}
+        }
+        if (rawUrl.startsWith("http") && !rawUrl.includes("duckduckgo")) {
+          try {
+            const hostname = new URL(rawUrl).hostname.replace(/^www\./, '');
+            const titleMatch = match.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+            results.push({
+              title: titleMatch || cleanQuery,
+              source: hostname,
+              publishedAt: NA,
+              link: rawUrl
+            });
+          } catch(e) {}
+        }
+      }
+    }
+    return results.slice(0, 5);
+  } catch (e) {
+    return [];
+  }
+}
+
 async function fetchArticleText(url, maxChars = 3000) {
   try {
     const res = await fetch(url, {
@@ -625,7 +721,9 @@ async function fetchArticleText(url, maxChars = 3000) {
 }
 
 function buildNewsQuery(ticker, companyName) {
-  return `"${companyName}" OR ${ticker} earnings OR sales OR guidance OR revenue OR margin OR strategy OR shares`;
+  const cleanName = getCleanCompanyName(companyName, ticker);
+  const cleanTicker = ticker.split('.')[0];
+  return `${cleanName} ${cleanTicker} earnings sales revenue margin`;
 }
 
 function buildPrompt(reportData) {
@@ -638,12 +736,17 @@ function buildPrompt(reportData) {
 Evidence rules:
 - Use the structured data as the source of truth for financial figures, valuation multiples, earnings dates, ownership statistics, and news.
 - Use the supplementary article extracts (if provided) to find segment breakdowns, adjusted metrics, constant-currency growth rates, management commentary, and other details not available in structured data. Cite the source when you use information from articles.
-- You may use general business knowledge to discuss the industry, competitors, business model, risks, and likely drivers. Do not pretend that general business knowledge came from the structured data.
+- You may use general business knowledge to discuss the industry, competitors, business model, risks, and likely drivers.
 - Do not invent financial statement values. If a financial value is null, missing, or shown as "${NA}", write "${NA}" only in the table; do not dwell on it unless it affects the thesis.
 - Separate sourced facts from analyst judgment naturally.
 - Discuss only material news. Cite material news inline as (Source, Date) where applicable. Put links in a short "News Sources" list at the end of the Latest News section. If the source name is "N/A" or not provided, write "News Report" or use the domain name of the link as the source in the inline citation; never leave the source empty or write "( , Date)".
 - Price target rationale should be scenario-based or range-based and clearly framed as your analytical estimate.
 - Balance sheet ratios should be calculated carefully: Net debt divided by Market Cap (e.g. for USD 2.33B Net Debt and USD 48.55B Market Cap, it is ~0.05x or ~4.8%, NOT 0.5x).
+
+Tone & Language Rules (STRICT):
+- Write strictly in the voice of a top-tier institutional equity research analyst.
+- NEVER use meta-language, internal pipeline jargon, or break the fourth wall. Prohibited phrases include: "in the structured data", "provided in the structured data", "according to the dataset", "the prompt", "the audit flagged", "in the provided data", etc.
+- If a metric, segment breakdown, or quantified long-term target is unavailable, phrase it naturally as an industry analyst (e.g., "Management has not publicly disclosed quantified multi-year guidance...", "Detailed quarterly segment metrics remain unguided...", "Specific regional figures are not separately broken out..."). Never blame the dataset or prompt.
 
 Required report structure:
 1. Title: "# ${reportData.metadata.companyName} (${reportData.metadata.ticker}) — Investment Analysis"
@@ -758,21 +861,11 @@ async function main() {
     const currentDate = new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' });
     const reportData = buildReportData({ ticker, model, quoteSummary, fundamentals, fundamentalsQuarterly, news, currentDate });
 
-    if (dryRun) {
-      console.log("\n🧪 [DRY RUN] Skipping LLM phases. Structured payload compiled successfully:");
-      console.log(JSON.stringify({
-        metadata: reportData.metadata,
-        company: reportData.company,
-        quoteMetrics: reportData.quoteMetrics,
-        financialData: reportData.financialData,
-        recentNews: reportData.recentNews
-      }, null, 2));
-      process.exit(0);
-    }
-
     // --- Phase 1: Audit Data ---
-    console.log(`🔍 [Phase 1/4] Auditing data for missing metrics and segment gaps...`);
-    const auditPrompt = `You are a Data Audit Agent. Inspect the structured company data for ${ticker} below. Your task is to identify any gaps in the metrics required for a complete institutional-grade report matching the target template (e.g. segment breakdowns by region/brand/channel, missing quarterly margins, or specific capital allocation values).
+    let auditResult = { missingMetrics: [], searchQueries: [buildNewsQuery(ticker, companyName), `${ticker} ${companyName} earnings sales revenue`] };
+    if (!dryRun) {
+      console.log(`🔍 [Phase 1/4] Auditing data for missing metrics and segment gaps...`);
+      const auditPrompt = `You are a Data Audit Agent. Inspect the structured company data for ${ticker} below. Your task is to identify any gaps in the metrics required for a complete institutional-grade report matching the target template (e.g. segment breakdowns by region/brand/channel, missing quarterly margins, or specific capital allocation values).
 Generate up to 3 targeted search query strings to look up this missing information on the web. 
 
 IMPORTANT: Queries must be very short and simple (2-4 keywords maximum, e.g., "DPZ segment revenue", "Domino same store sales", "DPZ share buyback") to ensure search engines return results. Do not write full sentences or long detailed queries.
@@ -786,64 +879,84 @@ Output your result in JSON format only:
   "searchQueries": ["targeted query 1", "targeted query 2", "targeted query 3"]
 }`;
 
-    const auditCompletion = await openai.chat.completions.create({
-      model: auditModel,
-      temperature: 0,
-      messages: [
-        { role: 'system', content: 'You are a professional financial data auditor. Output pure JSON only.' },
-        { role: 'user', content: auditPrompt }
-      ]
-    });
-
-    let auditResult = { missingMetrics: [], searchQueries: [] };
-    try {
-      auditResult = safeJsonParse(auditCompletion.choices[0].message.content);
-      auditResult.missingMetrics = asArray(auditResult.missingMetrics);
-      auditResult.searchQueries = asArray(auditResult.searchQueries);
-      console.log(`   - Gaps identified: ${auditResult.missingMetrics.join(', ') || 'None'}`);
-    } catch (e) {
-      console.log(`   - Audit warning: could not parse audit JSON. Proceeding with standard queries.`);
-      auditResult.searchQueries = [buildNewsQuery(ticker, companyName)];
+      try {
+        const auditCompletion = await openai.chat.completions.create({
+          model: auditModel,
+          temperature: 0,
+          messages: [
+            { role: 'system', content: 'You are a professional financial data auditor. Output pure JSON only.' },
+            { role: 'user', content: auditPrompt }
+          ],
+          provider: {
+            order: ["OpenAI"],
+            allow_fallbacks: false
+          }
+        });
+        auditResult = safeJsonParse(auditCompletion.choices[0].message.content);
+        auditResult.missingMetrics = asArray(auditResult.missingMetrics);
+        auditResult.searchQueries = asArray(auditResult.searchQueries);
+        console.log(`   - Gaps identified: ${auditResult.missingMetrics.join(', ') || 'None'}`);
+      } catch (e) {
+        console.log(`   - Audit warning: could not parse audit JSON. Proceeding with standard queries.`);
+        auditResult.searchQueries = [buildNewsQuery(ticker, companyName)];
+      }
+    } else {
+      console.log(`🧪 [DRY RUN] Skipping LLM Audit phase. Using default search queries.`);
     }
 
     // --- Phase 2: Harvest Supplementary Data ---
     console.log(`🌾 [Phase 2/4] Harvesting supplementary data and scraping articles...`);
     let supplementaryNews = [];
-    for (const query of auditResult.searchQueries.slice(0, 3)) {
+    const cleanName = getCleanCompanyName(companyName, ticker);
+    const cleanTicker = ticker.split('.')[0];
+
+    for (const rawQuery of auditResult.searchQueries.slice(0, 3)) {
+      const query = String(rawQuery).replace(/^"+|"+$/g, '').replace(/""/g, '"').trim();
       console.log(`   - Searching: "${query}"`);
-      const results = await fetchGoogleNews(query);
-      supplementaryNews.push(...results);
+      const googleResults = await fetchGoogleNews(query);
+      supplementaryNews.push(...googleResults);
+      const bingResults = await fetchBingNews(query);
+      supplementaryNews.push(...bingResults);
     }
+
+    // Always harvest direct Bing news links for company/ticker to guarantee un-wrapped publisher URLs
+    const tickerBingResults = await fetchBingNews(`${cleanName} ${cleanTicker} earnings sales revenue`);
+    supplementaryNews.push(...tickerBingResults);
+
     // Deduplicate harvested news
     const uniqueNews = [];
     const seenTitles = new Set();
-    for (const item of [...news, ...supplementaryNews]) {
+    const seenLinks = new Set();
+    for (const item of [...supplementaryNews, ...news]) {
       const normalizedTitle = item.title.toLowerCase().trim();
-      if (!seenTitles.has(normalizedTitle)) {
+      const normalizedLink = item.link.toLowerCase().trim();
+      if (!seenTitles.has(normalizedTitle) && !seenLinks.has(normalizedLink)) {
         seenTitles.add(normalizedTitle);
+        seenLinks.add(normalizedLink);
         uniqueNews.push(item);
       }
     }
-    // Decode news URLs to real websites for reliable scraping and final links
+
+    // Decode news URLs to real websites for display
     reportData.recentNews = uniqueNews.slice(0, 8).map(item => ({
       ...item,
       link: decodeGoogleNewsUrl(item.link)
     }));
 
-    // Scrape full article text from top news links (parallel)
+    // Scrape full article text from candidate links (prioritize direct publisher URLs over google wrappers)
     console.log(`   - Scraping full article text from top results...`);
-    const articlesToScrape = reportData.recentNews.filter(item => item.link && item.link !== NA).slice(0, 3);
-    const scrapeResults = await Promise.allSettled(
-      articlesToScrape.map(item =>
-        fetchArticleText(item.link).then(text => text ? { title: item.title, source: item.source, text } : null)
-      )
-    );
-    const scrapedArticles = scrapeResults
-      .filter(r => r.status === 'fulfilled' && r.value !== null)
-      .map(r => r.value);
-    for (const article of scrapedArticles) {
-      console.log(`     ✓ Scraped: "${article.title.slice(0, 60)}..."`);
+    const candidateLinks = uniqueNews.filter(item => item.link && item.link !== NA && !item.link.includes('news.google.com'));
+
+    const scrapedArticles = [];
+    for (const item of candidateLinks) {
+      if (scrapedArticles.length >= 3) break;
+      const text = await fetchArticleText(item.link);
+      if (text) {
+        scrapedArticles.push({ title: item.title, source: item.source, text });
+        console.log(`     ✓ Scraped: "${item.title.slice(0, 60)}..." (${item.source})`);
+      }
     }
+
     reportData.supplementaryArticles = scrapedArticles;
     console.log(`   - ${scrapedArticles.length} article(s) scraped successfully.`);
 
@@ -851,6 +964,13 @@ Output your result in JSON format only:
     if (scrapedArticles.length === 0 && auditResult.missingMetrics.length > 0) {
       console.log(`   ⚠️  Warning: Audit flagged ${auditResult.missingMetrics.length} gap(s) but no articles were scraped.`);
       console.log(`      The report may rely on the model's pre-trained knowledge for: ${auditResult.missingMetrics.slice(0, 3).join(', ')}`);
+    }
+
+    if (dryRun) {
+      console.log(`\n🧪 [DRY RUN] Completed harvesting & scraping without LLM calls.`);
+      console.log(`   - Total articles scraped: ${scrapedArticles.length}`);
+      scrapedArticles.forEach((a, i) => console.log(`     [${i + 1}] "${a.title}" (${a.source}) - ${a.text.length} chars`));
+      process.exit(0);
     }
 
     // --- Phase 3: Compile Draft ---
@@ -862,7 +982,11 @@ Output your result in JSON format only:
       messages: [
         { role: 'system', content: 'You are a professional, highly analytical financial advisor and investment analyst.' },
         { role: 'user', content: prompt }
-      ]
+      ],
+      provider: {
+        order: ["OpenAI"],
+        allow_fallbacks: false
+      }
     });
     const draftContent = draftCompletion.choices[0].message.content
       .replace(/^\s*```(?:markdown|md)?\s*\n?/, '')
@@ -880,6 +1004,7 @@ Verification Rules:
 5. Verify all 9 numbered sections (1. Executive Summary through 9. Notes on Sources and Data Quality) are present.
 6. Check that ratios are mathematically correct: Net debt divided by Market Cap (e.g. for USD 2.33B Net Debt and USD 48.55B Market Cap, it is ~0.05x or ~4.8%, NOT 0.5x).
 7. Check that all inline news citations have a valid source name inside the parentheses, e.g. (Tech Times, May 27, 2026), NOT empty sources like (, May 26, 2026).
+8. Check that the report does NOT contain meta-language or references to internal data pipelines (e.g., "in the structured data", "provided in the structured data", "the prompt", "according to the dataset"). If any are present, flag them for rewriting into natural institutional analyst language.
 
 Output your review in JSON format only:
 {
@@ -896,7 +1021,11 @@ Output your review in JSON format only:
         { role: 'user', content: validationReviewPrompt },
         { role: 'user', content: `Structured Source Data:\n${JSON.stringify({ quoteMetrics: reportData.quoteMetrics, financialData: reportData.financialData }, null, 2)}` },
         { role: 'user', content: `Drafted Report:\n${draftContent}` }
-      ]
+      ],
+      provider: {
+        order: ["OpenAI"],
+        allow_fallbacks: false
+      }
     });
 
     let reviewResult = { issues_found: 0, severity: 'none', explanationOfGaps: '' };
@@ -921,7 +1050,8 @@ Output your review in JSON format only:
 Follow these rules:
 1. Keep the exact content of all other sections.
 2. Correct the identified tables, title, or metadata formatting to be 100% compliant.
-3. Output the final corrected Markdown report directly. Do NOT add any code block markers or conversational text.
+3. Eliminate all meta-phrases referring to "structured data", "provided in the structured data", "the dataset", or internal pipeline terminology. Replace them with professional equity research prose.
+4. Output the final corrected Markdown report directly. Do NOT add any code block markers or conversational text.
 
 Structured Source Data:
 ${JSON.stringify({ quoteMetrics: reportData.quoteMetrics, financialData: reportData.financialData }, null, 2)}
@@ -935,7 +1065,11 @@ ${draftContent}`;
         messages: [
           { role: 'system', content: 'You are an elite financial editor. Return the final Markdown report text directly.' },
           { role: 'user', content: revisionPrompt }
-        ]
+        ],
+        provider: {
+          order: ["OpenAI"],
+          allow_fallbacks: false
+        }
       });
 
       finalReportContent = revisionCompletion.choices[0].message.content

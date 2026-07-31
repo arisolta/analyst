@@ -17,5 +17,8 @@
     "md-to-pdf": "^5.2.5",
     "openai": "^6.34.0",
     "yahoo-finance2": "^3.14.0"
+  },
+  "overrides": {
+    "brace-expansion": "^5.0.8"
   }
 }
